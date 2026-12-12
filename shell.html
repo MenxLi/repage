@@ -237,7 +237,7 @@ function connect(){
   };
   ws.onmessage = function(e){
     var ev; try{ ev = JSON.parse(e.data); }catch(_){ return; }
-    handleEvent(ev, false);
+    handleEvent(ev);
   };
   ws.onclose = function(){
     setDot('off'); setBadge('后端断开，重连中…');
@@ -245,7 +245,7 @@ function connect(){
   };
 }
 
-function handleEvent(ev, replay){
+function handleEvent(ev){
   if(!ev) return;
   if(ev.type && !ev.name){          // accepted / pending_prompt / steering_consumed …
     if(ev.type === 'pending_prompt') showConfirm(ev.data);
@@ -257,34 +257,32 @@ function handleEvent(ev, replay){
   switch(ev.name){
     case 'AgentRunningStartEvent':
       setBusy(true, 'Agent 正在工作…');
-      if(!replay){ badgePop(); pingRing(); }
+      badgePop(); pingRing();
       break;
     case 'ModelWorkingEvent':
       setBusy(true, '模型生成中…');
       break;
     case 'AgentRunningEndEvent':
       setBusy(false, '等待你的操作');
-      frame.classList.remove('dimmed');   // 本轮结束，解除提交压暗
-      if(!replay) checkPage();       // ← 每轮工作结束自动刷新 iframe
+      frame.classList.remove('dimmed');
+      checkPage();
       break;
     case 'ToolCallEvent':
       logToolCall(p);
       break;
     case 'ToolResultEvent':
-      if(p.is_error && !replay) log('system', '工具出错：' + truncate(safeJson(p.result), 120));
+      if(p.is_error) log('system', '工具出错：' + truncate(safeJson(p.result), 120));
       break;
     case 'UserMessageEvent':
       var line = truncate(p.content, 200);
       if(line !== lastUserLine){ lastUserLine = line; log('user', line); }
       break;
-    case 'InfoEvent':    if(!replay) log('system', p.message); break;
-    case 'WarningEvent': if(!replay) log('system', '⚠ ' + p.message); break;
+    case 'InfoEvent':    log('system', p.message); break;
+    case 'WarningEvent': log('system', '⚠ ' + p.message); break;
     case 'ErrorEvent':
-      if(!replay){
-        setDot('err'); setBadge('出错：' + truncate(p.message, 30));
-        toast('Agent 出错：' + truncate(p.message, 60));
-        log('system', '错误：' + truncate(p.message, 200));
-      }
+      setDot('err'); setBadge('出错：' + truncate(p.message, 30));
+      toast('Agent 出错：' + truncate(p.message, 60));
+      log('system', '错误：' + truncate(p.message, 200));
       break;
   }
 }
@@ -297,11 +295,10 @@ function logToolCall(p){
   log('agent', hint ? (p.tool_name + ' → ' + hint) : ('调用工具 ' + p.tool_name));
 }
 
-/* 刷新后从 xun 事件缓冲重建状态与日志：非 replay 模式处理，
-   使重放同样驱动 setBusy/aura/压暗——刷新时若 Agent 正在运行即可接续霓虹与等待特效。 */
+/* 刷新后从 xun 事件缓冲重建状态与日志 */
 function restoreLogs(){
   fetch('/api/events').then(function(r){ return r.json(); }).then(function(list){
-    (list || []).forEach(function(ev){ handleEvent(ev, false); });
+    (list || []).forEach(handleEvent);
   }).catch(function(){});
 }
 
@@ -327,11 +324,31 @@ function shellCtx(){
     refresh: lastMode === 'browse' ? 'browse' : 'agent-run-end'
   };
 }
+/* 注入 iframe 的桥接（函数源码序列化后注入）：pageSubmit / uploadFiles */
+function __pageBridge(){
+  window.pageSubmit = function(action, data, note){
+    parent.postMessage({source: 'agent-page', type: 'submit', action: action,
+      data: data || {}, note: note || '',
+      fromVersion: (window.__pageContext || {}).version || 0}, '*');
+  };
+  window.uploadFiles = function(files){
+    var list = Array.prototype.slice.call(files || []);
+    if(!list.length) return Promise.resolve({ok: false, error: '未选择文件'});
+    var fd = new FormData();
+    list.forEach(function(f){ fd.append('file', f, f.name); });
+    return fetch('/api/upload', {method: 'POST', body: fd})
+      .then(function(r){
+        return r.json().catch(function(){ return {}; }).then(function(j){
+          if(r.ok) return {ok: true, files: j.files || []};
+          return {ok: false, error: j.detail || ('上传失败 HTTP ' + r.status)};
+        });
+      })
+      .catch(function(e){ return {ok: false, error: String(e && e.message || e)}; });
+  };
+}
 function bridgeScript(){
   return '<script>window.__pageContext=' + JSON.stringify(shellCtx()) + ';' +
-    'window.pageSubmit=function(action,data,note){' +
-    'parent.postMessage({source:"agent-page",type:"submit",action:action,' +
-    'data:data||{},note:note||"",fromVersion:(window.__pageContext||{}).version||0},"*");};<\/script>';
+    '(' + __pageBridge.toString() + ')();<\/script>';
 }
 function ensureBridge(text){
   var bridge = bridgeScript();
@@ -379,8 +396,7 @@ function swapFrame(setContent){
     frame.classList.remove('swap-out');
     frame.classList.add('swap-in');
     setContent();
-    var w = document.getElementById('wipe');
-    w.classList.remove('run'); void w.offsetWidth; w.classList.add('run');
+    restartAnim(document.getElementById('wipe'), 'run');
     requestAnimationFrame(function(){ requestAnimationFrame(function(){
       frame.classList.remove('swap-in');
     }); });
@@ -583,16 +599,18 @@ function setBadge(text){
   document.getElementById('pStatus').textContent = text;
   document.getElementById('badge').title = text + ' · 点击展开';
 }
+function restartAnim(el, cls){   // 重触发动画：移除类 → 强制 reflow → 加回类
+  el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls);
+}
 function badgePop(){
-  var b = document.getElementById('badge');
-  b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop');
+  restartAnim(document.getElementById('badge'), 'pop');
 }
 function pingRing(){
   var r = document.getElementById('badge').getBoundingClientRect();
   var pg = document.getElementById('ping');
   pg.style.left = (r.left + r.width / 2) + 'px';
   pg.style.top = (r.top + r.height / 2) + 'px';
-  pg.classList.remove('run'); void pg.offsetWidth; pg.classList.add('run');
+  restartAnim(pg, 'run');
 }
 function ackSubmit(){
   badgePop(); pingRing();

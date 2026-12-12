@@ -8,9 +8,10 @@ import asyncio
 import contextlib
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request, UploadFile, File, HTTPException
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+import urllib.parse
 import uvicorn
 
 from xun import Agent, ToolBox, WebDisplay, Workspace, load_env
@@ -74,6 +75,75 @@ async def site() -> dict:
     return {"entry": "index.html", "pages": pages}
 
 
+# ── 文件上传：仅存盘，不触发 Agent；只收文本与图片（无 shell，二进制处理不了） ──
+UPLOAD_MAX = int(os.environ.get("REPAGE_UPLOAD_MAX", 50 * 1024 * 1024))
+UPLOAD_CHUNK = 1 << 20
+
+# octet-stream/空 MIME 时的扩展名回退（浏览器常对 .md/.yaml 等给出 octet-stream）
+ALLOWED_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif",
+    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".xml",
+    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".log", ".html", ".htm",
+    ".css", ".js", ".mjs", ".ts", ".py", ".sh", ".sql", ".rst", ".tex",
+}
+TEXT_MIMES = {"text/*", "application/json", "application/xml",
+              "application/javascript", "application/yaml", "application/x-yaml"}
+
+
+def _safe_name(raw: str) -> str:
+    name = Path((raw or "").replace("\\", "/")).name.strip()
+    if not name or name.startswith(".") or any(ord(c) < 32 for c in name):
+        raise HTTPException(400, f"非法文件名: {raw!r}")
+    return name
+
+
+def _check_type(name: str, mime: str) -> None:
+    mime = (mime or "").split(";")[0].strip().lower()
+    if mime.startswith("text/") or mime.startswith("image/") or mime in TEXT_MIMES:
+        return
+    if mime in ("application/octet-stream", "") and Path(name).suffix.lower() in ALLOWED_EXTENSIONS:
+        return
+    raise HTTPException(415, f"只支持文本与图片文件，收到 {name}（{mime or '未知类型'}）")
+
+
+def _dedup(dest: Path) -> Path:
+    if not dest.exists():
+        return dest
+    stem, suffix = dest.stem, dest.suffix
+    for i in range(1, 1000):
+        cand = dest.with_name(f"{stem}_{i}{suffix}")
+        if not cand.exists():
+            return cand
+    raise HTTPException(409, "同名文件过多，无法保存")
+
+
+@app.post("/api/upload")
+async def upload(files: list[UploadFile] = File(..., alias="file")) -> JSONResponse:
+    if not files:
+        raise HTTPException(400, "未提供文件（multipart 字段名 file）")
+    dest_dir = WORKSPACE / "uploads"
+    dest_dir.mkdir(exist_ok=True)
+    saved = []
+    for f in files:
+        name = _safe_name(f.filename or "")
+        _check_type(name, f.content_type or "")
+        target = _dedup(dest_dir / name)
+        size = 0
+        try:
+            with target.open("wb") as out:
+                while chunk := await f.read(UPLOAD_CHUNK):
+                    size += len(chunk)
+                    if size > UPLOAD_MAX:
+                        raise HTTPException(413, f"{name} 超过上限 {UPLOAD_MAX // (1024 * 1024)}MB")
+                    out.write(chunk)
+        except BaseException:
+            target.unlink(missing_ok=True)   # 中断/超限：清掉半成品
+            raise
+        saved.append({"name": target.name, "size": size,
+                      "url": f"/page/uploads/{urllib.parse.quote(target.name)}"})
+    return JSONResponse(status_code=201, content={"files": saved})
+
+
 @app.get("/")
 async def index() -> HTMLResponse:
     return HTMLResponse((HERE / "shell.html").read_text(encoding="utf-8"))
@@ -85,9 +155,9 @@ app.mount("/page", StaticFiles(directory=WORKSPACE, html=True), name="page")
 
 @app.middleware("http")
 async def _page_cors(request: Request, call_next):
-    # 沙箱页面为不透明 origin，/page/** 放开 CORS 供其读取工作区文件
+    # 沙箱页面为不透明 origin（origin: null），放开 CORS 供其读文件/上传
     response = await call_next(request)
-    if request.url.path.startswith("/page/"):
+    if request.url.path.startswith("/page/") or request.url.path == "/api/upload":
         response.headers["Access-Control-Allow-Origin"] = "*"
     return response
 
