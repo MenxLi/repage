@@ -1,6 +1,7 @@
 # Re-Page
 
-聊天框可以退休了。你的 AI 在一整张网页里干活，自己做交互页面。
+聊天框可以退休了。
+让 AI 在一整张网页里干活，自己做交互页面。
 
 ```bash
 pip install xun-agent==1.6.0
@@ -10,7 +11,7 @@ export XUN_OPENAI_BASE_URL=...
 export XUN_OPENAI_API_KEY=...
 export XUN_OPENAI_MODEL=...
 
-# 无人值守：跳过确认
+# 跳过确认，如用默认工具，开启是安全的
 export XUN_AUTO_CONFIRM=1
 
 # 打开 http://127.0.0.1:18900
