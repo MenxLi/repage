@@ -3,7 +3,7 @@
 聊天框可以退休了。你的 AI 在一整张网页里干活，自己做交互页面。
 
 ```bash
-pip install xun-agent==1.6.0 fastapi uvicorn
+pip install xun-agent==1.6.0
 
 # 配置openai 兼容 LLM API
 export XUN_OPENAI_BASE_URL=...

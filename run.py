@@ -11,6 +11,8 @@ from pathlib import Path
 from fastapi import FastAPI, Request, UploadFile, File, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
+import ipaddress
 import urllib.parse
 import uvicorn
 
@@ -34,14 +36,75 @@ def init_workspace() -> tuple[Path, bool]:
 WORKSPACE, _ephemeral = init_workspace()
 print(f"[repage] workspace: {WORKSPACE}", flush=True)
 
-# ── 工具集 ──────────────────────────────────────────────────────
-# system(时间/睡眠) + fs(读写/查找文件) + patch(apply_patch 局部修改)
-# + search(web 搜索，经浏览器子代理) + browser(web 浏览) + 子代理工具。
 toolbox = (
     ToolBox()
     .with_defaults("system", "fs", "patch", "search", "browser")
     .with_subagent_provider()
 )
+
+
+def _url_blocked(url: str) -> bool:
+    """非 http(s) 或指向内网/本机的地址视为不安全。"""
+    p = httpx.URL(url)
+    if p.scheme not in ("http", "https"):
+        return True
+    try:
+        ip = ipaddress.ip_address(p.host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+    except ValueError:
+        return p.host in ("localhost",) or p.host.endswith(".local")
+
+
+def _download_name(url: str, resp: httpx.Response) -> str:
+    """文件名优先级：URL 路径 → Content-Disposition → download。"""
+    cd = resp.headers.get("content-disposition", "")
+    cd_name = cd.split("filename=")[-1].split(";")[0].strip().strip('"') if "filename=" in cd else ""
+    return _safe_name(urllib.parse.unquote(httpx.URL(url).path.rsplit("/", 1)[-1]) or cd_name or "download")
+
+
+@toolbox.tool
+def download_file(url: str) -> str:
+    """Download a text or image file from the web into the workspace.
+    Saves under downloads/ and returns the relative path. Internal/loopback
+    addresses and non-http(s) schemes are rejected."""
+    if _url_blocked(url):
+        return "拒绝：只支持公网 http/https 地址，不允许内网/本机"
+    target = None
+    try:
+        # 重定向逐跳手动跟随：每跳重新过安全检查
+        with httpx.Client(timeout=30) as client:
+            for _ in range(6):
+                resp = client.send(client.build_request("GET", url), stream=True)
+                if not resp.is_redirect:
+                    break
+                resp.close()
+                url = str(resp.url.join(resp.headers["location"]))
+                if _url_blocked(url):
+                    return "拒绝：重定向指向内网/非 http(s) 地址"
+            else:
+                return "下载失败：重定向过多"
+            resp.raise_for_status()
+            name = _download_name(url, resp)
+            _check_type(name, resp.headers.get("content-type", ""))
+            dest_dir = WORKSPACE / "downloads"
+            dest_dir.mkdir(exist_ok=True)
+            target = _dedup(dest_dir / name)
+            size = 0
+            try:
+                with target.open("wb") as out:
+                    for chunk in resp.iter_bytes(UPLOAD_CHUNK):
+                        size += len(chunk)
+                        if size > UPLOAD_MAX:
+                            raise ValueError(f"超过上限 {UPLOAD_MAX // (1024 * 1024)}MB")
+                        out.write(chunk)
+            finally:
+                resp.close()
+    except Exception as e:
+        if target:
+            target.unlink(missing_ok=True)
+        return f"下载失败：{e}"
+    return f"已下载到 downloads/{target.name}（{size} 字节），可用 read_file 读取"
+
 
 display = WebDisplay(expose_files=False)
 
@@ -61,12 +124,12 @@ async def lifespan(_app: FastAPI):
     finally:
         display._detach()
         if _ephemeral:
-            shutil.rmtree(WORKSPACE, ignore_errors=True)   # 服务结束销毁临时工作区
+            shutil.rmtree(WORKSPACE, ignore_errors=True)
             print(f"[repage] workspace destroyed: {WORKSPACE}", flush=True)
 
 
 app = FastAPI(title="repage", docs_url=None, redoc_url=None, lifespan=lifespan)
-app.include_router(display.build_routes())   # /ws, /api/events, /api/agents, /api/steering/...
+app.include_router(display.build_routes())
 
 
 @app.get("/api/site")
@@ -75,11 +138,11 @@ async def site() -> dict:
     return {"entry": "index.html", "pages": pages}
 
 
-# ── 文件上传：仅存盘，不触发 Agent；只收文本与图片（无 shell，二进制处理不了） ──
+# 上传与下载共用：仅存盘；只收文本与图片（无 shell，二进制处理不了）
 UPLOAD_MAX = int(os.environ.get("REPAGE_UPLOAD_MAX", 50 * 1024 * 1024))
 UPLOAD_CHUNK = 1 << 20
 
-# octet-stream/空 MIME 时的扩展名回退（浏览器常对 .md/.yaml 等给出 octet-stream）
+# octet-stream/空 MIME 时的扩展名回退
 ALLOWED_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif",
     ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".xml",
@@ -137,7 +200,7 @@ async def upload(files: list[UploadFile] = File(..., alias="file")) -> JSONRespo
                         raise HTTPException(413, f"{name} 超过上限 {UPLOAD_MAX // (1024 * 1024)}MB")
                     out.write(chunk)
         except BaseException:
-            target.unlink(missing_ok=True)   # 中断/超限：清掉半成品
+            target.unlink(missing_ok=True)
             raise
         saved.append({"name": target.name, "size": size,
                       "url": f"/page/uploads/{urllib.parse.quote(target.name)}"})
@@ -149,7 +212,6 @@ async def index() -> HTMLResponse:
     return HTMLResponse((HERE / "shell.html").read_text(encoding="utf-8"))
 
 
-# workspace 直接做 static file serve：用户页面全部从这里加载
 app.mount("/page", StaticFiles(directory=WORKSPACE, html=True), name="page")
 
 
