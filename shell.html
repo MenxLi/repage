@@ -38,8 +38,7 @@
          background:rgba(21,26,35,.88);border:1px solid #2c3546;color:#dfe4ec;
          padding:3px 9px;border-radius:999px;font:11px system-ui,"PingFang SC",sans-serif;
          cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.3);backdrop-filter:blur(4px);opacity:.85}
-  #badge:hover{opacity:1}
-  #badge:hover{border-color:#5b8cff}
+  #badge:hover{opacity:1;border-color:#5b8cff}
   .dot{width:8px;height:8px;border-radius:50%;background:#3fb96a;flex:none}
   .dot.busy{background:#e0a63c;animation:pulse 1s infinite}
   .dot.err{background:#e5534b}
@@ -126,8 +125,11 @@
   @keyframes auraBreathe{
     from{box-shadow:inset 0 0 40px rgba(66,174,232,.05)}
     to{box-shadow:inset 0 0 96px rgba(139,124,246,.13)}}
+  /* 等待提示：提交后页面轻微压暗（霓虹 aura 不受影响），本轮结束才恢复 */
+  #frame.dimmed{opacity:.87;filter:saturate(.92) brightness(.985);transition-duration:.45s;transition-timing-function:ease-out}
   @media (prefers-reduced-motion: reduce){
-    #aura.on, #aura.on::after{animation:none}}
+    #aura.on, #aura.on::after{animation:none}
+    #frame.dimmed{transition:none;opacity:1;filter:none}}
   #toast{position:fixed;bottom:16px;left:14px;background:#232a36;
          border:1px solid #3a4356;color:#e6e9ef;padding:9px 18px;border-radius:10px;font-size:13px;
          opacity:0;transition:opacity .25s;pointer-events:none;z-index:99;white-space:nowrap;
@@ -254,16 +256,16 @@ function handleEvent(ev, replay){
   var p = ev.payload || {};
   switch(ev.name){
     case 'AgentRunningStartEvent':
-      if(!replay){ setBusy(true, 'Agent 正在工作…'); badgePop(); pingRing(); }
+      setBusy(true, 'Agent 正在工作…');
+      if(!replay){ badgePop(); pingRing(); }
       break;
     case 'ModelWorkingEvent':
-      if(!replay) setBusy(true, '模型生成中…');
+      setBusy(true, '模型生成中…');
       break;
     case 'AgentRunningEndEvent':
-      if(!replay){
-        setBusy(false, '等待你的操作');
-        checkPage();                 // ← 每轮工作结束自动刷新 iframe
-      }
+      setBusy(false, '等待你的操作');
+      frame.classList.remove('dimmed');   // 本轮结束，解除提交压暗
+      if(!replay) checkPage();       // ← 每轮工作结束自动刷新 iframe
       break;
     case 'ToolCallEvent':
       logToolCall(p);
@@ -273,8 +275,7 @@ function handleEvent(ev, replay){
       break;
     case 'UserMessageEvent':
       var line = truncate(p.content, 200);
-      if(!replay && line !== lastUserLine) log('user', line);
-      else if(replay) log('user', line);
+      if(line !== lastUserLine){ lastUserLine = line; log('user', line); }
       break;
     case 'InfoEvent':    if(!replay) log('system', p.message); break;
     case 'WarningEvent': if(!replay) log('system', '⚠ ' + p.message); break;
@@ -296,10 +297,11 @@ function logToolCall(p){
   log('agent', hint ? (p.tool_name + ' → ' + hint) : ('调用工具 ' + p.tool_name));
 }
 
-/* 刷新后从 xun 事件缓冲重建日志 */
+/* 刷新后从 xun 事件缓冲重建状态与日志：非 replay 模式处理，
+   使重放同样驱动 setBusy/aura/压暗——刷新时若 Agent 正在运行即可接续霓虹与等待特效。 */
 function restoreLogs(){
   fetch('/api/events').then(function(r){ return r.json(); }).then(function(list){
-    (list || []).forEach(function(ev){ handleEvent(ev, true); });
+    (list || []).forEach(function(ev){ handleEvent(ev, false); });
   }).catch(function(){});
 }
 
@@ -594,6 +596,7 @@ function pingRing(){
 }
 function ackSubmit(){
   badgePop(); pingRing();
+  frame.classList.add('dimmed');   // 轻微压暗示"等待中"，本轮结束（RunningEnd）恢复
   setBadge('已提交 · 等待 Agent 回应');
 }
 function truncate(s, n){
