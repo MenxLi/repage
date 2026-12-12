@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Re-Page · xun</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;overflow:hidden;background:#0e1117}
+  /* ── 全屏 iframe ── */
+  #frame{position:fixed;inset:0;width:100vw;height:100vh;border:0;display:block;background:#fff;z-index:1;border-radius:18px;
+         transition:opacity .34s cubic-bezier(.22,1,.36,1),filter .34s cubic-bezier(.22,1,.36,1),transform .34s cubic-bezier(.22,1,.36,1)}
+  /* 切页特效：模糊淡出 → 渐变扫屏遮替换瞬间 → 模糊淡入 */
+  #frame.swap-out{opacity:0;filter:blur(8px) saturate(.85);transform:scale(.995);
+                  transition-duration:.16s;transition-timing-function:ease}
+  #frame.swap-in{opacity:0;filter:blur(6px) saturate(.9);transform:scale(1.01);transition:none}
+  #wipe{position:fixed;inset:0;z-index:59;pointer-events:none;opacity:0;
+        background:linear-gradient(105deg,transparent 30%,rgba(47,198,179,.13) 43%,rgba(139,124,246,.20) 52%,rgba(229,108,167,.13) 61%,transparent 74%)}
+  #wipe.run{animation:wipeSweep .55s cubic-bezier(.65,0,.35,1)}
+  @keyframes wipeSweep{0%{transform:translateX(-130%);opacity:0}12%{opacity:1}86%{opacity:1}100%{transform:translateX(130%);opacity:0}}
+  /* 提交/启动反馈：角标弹跳 + 从角标荡开的 ping 涟漪 */
+  #badge.pop{animation:badgePop .5s cubic-bezier(.22,1,.36,1)}
+  @keyframes badgePop{0%{transform:scale(1)}35%{transform:scale(1.12)}100%{transform:scale(1)}}
+  #ping{position:fixed;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;
+        border:2px solid rgba(66,174,232,.75);opacity:0;pointer-events:none;z-index:59}
+  #ping.run{animation:pingRing .8s cubic-bezier(.2,.6,.4,1)}
+  @keyframes pingRing{0%{transform:scale(.6);opacity:.9}100%{transform:scale(7);opacity:0}}
+  @media (prefers-reduced-motion: reduce){
+    #frame,#frame.swap-out,#frame.swap-in{transition:none;opacity:1;filter:none;transform:none}
+    #wipe.run,#badge.pop,#ping.run{animation:none}}
+  /* ── 无页面时的等待提示 ── */
+  #hint{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:10px;
+        color:#8a93a6;font:14px system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+        z-index:2;pointer-events:none}
+  #hint.hide{display:none}
+  /* ── 右上角状态角标 ── */
+  #badge{position:fixed;bottom:14px;right:14px;z-index:61;display:flex;align-items:center;gap:6px;
+         background:rgba(21,26,35,.88);border:1px solid #2c3546;color:#dfe4ec;
+         padding:3px 9px;border-radius:999px;font:11px system-ui,"PingFang SC",sans-serif;
+         cursor:pointer;user-select:none;box-shadow:0 2px 8px rgba(0,0,0,.3);backdrop-filter:blur(4px);opacity:.85}
+  #badge:hover{opacity:1}
+  #badge:hover{border-color:#5b8cff}
+  .dot{width:8px;height:8px;border-radius:50%;background:#3fb96a;flex:none}
+  .dot.busy{background:#e0a63c;animation:pulse 1s infinite}
+  .dot.err{background:#e5534b}
+  .dot.off{background:#5c6675}
+  @keyframes pulse{50%{opacity:.35}}
+  #badgeVer{color:#8b93a3}
+  .caret{color:#8b93a3;font-size:10px}
+  .spinner{width:12px;height:12px;border:2px solid #3a4356;border-top-color:#5b8cff;border-radius:50%;
+           animation:spin .8s linear infinite;flex:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  /* ── 角标展开的活动面板 ── */
+  #panel{position:fixed;bottom:44px;right:12px;z-index:60;width:340px;max-height:min(68vh,560px);
+         display:none;flex-direction:column;background:rgba(18,22,31,.97);border:1px solid #2c3546;
+         border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.45);overflow:hidden;
+         font:12.5px system-ui,"PingFang SC",sans-serif;color:#c9d1dd}
+  #panel.open{display:flex}
+  .prow{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid #232a36}
+  .prow .grow{flex:1}
+  .mini{background:#1d2430;color:#c6cdd9;border:1px solid #2c3546;border-radius:7px;
+        padding:3px 10px;font-size:11.5px;cursor:pointer;white-space:nowrap}
+  .mini:hover{border-color:#5b8cff;color:#fff}
+  .mini:disabled{opacity:.35;cursor:default}
+  #pVer{font-size:11.5px;color:#8b93a3;min-width:52px;text-align:center}
+  #pStatus{font-size:12px;color:#aab2c0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #logList{flex:1;overflow-y:auto;padding:8px 12px 12px}
+  .entry{margin-bottom:8px;line-height:1.55}
+  .entry .meta{display:flex;gap:6px;align-items:center;margin-bottom:1px}
+  .tag{font-size:10px;padding:1px 7px;border-radius:999px;font-weight:600}
+  .tag.user{background:#1d3a2a;color:#4ade80}
+  .tag.agent{background:#1e2c4a;color:#7aa2ff}
+  .tag.system{background:#2a2f3a;color:#9aa3b2}
+  .entry .time{color:#5c6675;font-size:10px}
+  .entry .msg{color:#c9d1dd;word-break:break-all}
+  /* ── 历史版本提示 ── */
+  #histPill{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:55;display:none;
+            align-items:center;gap:10px;background:rgba(224,166,60,.15);border:1px solid rgba(224,166,60,.5);
+            color:#e0a63c;padding:5px 12px;border-radius:999px;font:12px system-ui,"PingFang SC",sans-serif;
+            backdrop-filter:blur(4px)}
+  #histPill.show{display:flex}
+  #histPill button{background:none;border:1px solid #e0a63c;color:#e0a63c;border-radius:6px;
+                   padding:1px 9px;font-size:11.5px;cursor:pointer}
+  /* ── Toast ── */
+  #confirmModal{position:fixed;inset:0;z-index:80;display:none;align-items:center;justify-content:center;
+                background:rgba(5,7,10,.6);backdrop-filter:blur(2px)}
+  #confirmModal.show{display:flex}
+  .cbox{width:min(460px,92vw);background:#151a23;border:1px solid #2c3546;border-radius:14px;
+        padding:22px 24px;box-shadow:0 16px 48px rgba(0,0,0,.5);font-family:system-ui,"PingFang SC",sans-serif}
+  #confirmTitle{font-size:15px;font-weight:700;color:#e6e9ef}
+  #confirmSub{font-size:11.5px;color:#8b93a3;margin-top:2px}
+  #confirmMsg{font-size:13px;color:#c9d1dd;margin:12px 0 14px;line-height:1.6;white-space:pre-wrap}
+  #confirmBody{display:flex;flex-direction:column;gap:8px}
+  .cbtn{background:#1d2430;color:#dfe4ec;border:1px solid #2c3546;border-radius:9px;padding:10px 14px;
+        font-size:13.5px;cursor:pointer;text-align:left;transition:border-color .15s,background .15s}
+  .cbtn:hover{border-color:#5b8cff}
+  .cbtn.primary-c{background:#2c4a8a;border-color:#5b8cff}
+  #confirmBody textarea{background:#10141b;border:1px solid #2c3546;border-radius:9px;color:#dfe4ec;
+        padding:10px 12px;font:inherit;font-size:13px;resize:vertical}
+  .cfoot{margin-top:12px;font-size:11px;color:#5c6675;line-height:1.6}
+  /* 周缘 spectrum 霓虹：agent 运行时点亮。
+     三层：::before 边缘光晕渗出（静态低 alpha）+ ::after 四边流光细线（带 bloom）+ 本体呼吸内辉光。
+     technique 同 xun web 输入区 spectrum（渐变 + background-size 200% + background-position 流动）。 */
+  #aura{position:fixed;inset:0;z-index:58;pointer-events:none;opacity:0;transition:opacity .45s ease-out;border-radius:18px}
+  #aura.on{opacity:1;animation:auraBreathe 3.2s ease-in-out infinite alternate}
+  #aura::before{content:"";position:absolute;inset:0;border-radius:18px;
+    background:
+      radial-gradient(160px 160px at 0 0, rgba(47,198,179,.10), transparent 70%) 0 0/100% 100% no-repeat,
+      radial-gradient(160px 160px at 100% 0, rgba(66,174,232,.10), transparent 70%) 0 0/100% 100% no-repeat,
+      radial-gradient(160px 160px at 0 100%, rgba(139,124,246,.09), transparent 70%) 0 0/100% 100% no-repeat,
+      radial-gradient(160px 160px at 100% 100%, rgba(229,108,167,.08), transparent 70%) 0 0/100% 100% no-repeat,
+      linear-gradient(180deg, rgba(66,174,232,.09), transparent 52px) 0 0/100% 52px no-repeat,
+      linear-gradient(0deg, rgba(139,124,246,.08), transparent 52px) 0 100%/100% 52px no-repeat,
+      linear-gradient(90deg, rgba(47,198,179,.07), transparent 52px) 0 0/52px 100% no-repeat,
+      linear-gradient(270deg, rgba(229,108,167,.06), transparent 52px) 100% 0/52px 100% no-repeat}
+  /* 圆角矩形环：mask ring 技巧，流光沿圆角走 */
+  #aura::after{content:"";position:absolute;inset:0;border-radius:18px;padding:2px;
+    background:linear-gradient(90deg,#2fc6b3,#42aee8,#8b7cf6,#e56ca7,#e6a64c,#2fc6b3) 0 0/200% 100%;
+    filter:saturate(1.2) drop-shadow(0 0 6px rgba(66,174,232,.45));
+    -webkit-mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite:xor;
+    mask:linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite:exclude}
+  #aura.on::after{animation:auraFlow 3.6s linear infinite}
+  @keyframes auraFlow{to{background-position:200% 0}}
+  @keyframes auraBreathe{
+    from{box-shadow:inset 0 0 40px rgba(66,174,232,.05)}
+    to{box-shadow:inset 0 0 96px rgba(139,124,246,.13)}}
+  @media (prefers-reduced-motion: reduce){
+    #aura.on, #aura.on::after{animation:none}}
+  #toast{position:fixed;bottom:16px;left:14px;background:#232a36;
+         border:1px solid #3a4356;color:#e6e9ef;padding:9px 18px;border-radius:10px;font-size:13px;
+         opacity:0;transition:opacity .25s;pointer-events:none;z-index:99;white-space:nowrap;
+         font-family:system-ui,"PingFang SC",sans-serif}
+  #toast.show{opacity:1}
+</style>
+</head>
+<body>
+
+<iframe id="frame" sandbox="allow-scripts allow-downloads" title="Agent 页面"></iframe>
+<div id="hint"><span class="spinner" id="hintSpin" style="display:none"></span><span id="hintText">等待 Agent 写第一页…</span></div>
+
+<div id="badge" onclick="togglePanel()" title="点击展开活动流">
+  <span class="dot off" id="dot"></span>
+  <span id="badgeVer"></span>
+  <span class="caret">▾</span>
+</div>
+
+<div id="panel">
+  <div class="prow">
+    <span id="pStatus">连接中…</span>
+  </div>
+  <div class="prow">
+    <button class="mini" id="btnBack" onclick="navVer(-1)">‹</button>
+    <span id="pVer">v– / –</span>
+    <button class="mini" id="btnFwd" onclick="navVer(1)">›</button>
+    <span class="grow"></span>
+    <button class="mini" onclick="checkPage()">刷新</button>
+    <button class="mini" onclick="restart()">重新开始</button>
+  </div>
+  <div class="prow" id="siteRow" style="display:none;flex-wrap:wrap">
+    <span style="font-size:11px;color:#8b93a6;flex:none">站点页面</span>
+    <span id="siteChips" style="display:flex;gap:6px;flex-wrap:wrap"></span>
+  </div>
+  <div id="logList"></div>
+</div>
+
+<div id="histPill">
+  <span id="histText">历史版本（只读）</span>
+  <button onclick="goLatest()">回到最新</button>
+</div>
+
+<div id="confirmModal">
+  <div class="cbox">
+    <div id="confirmTitle"></div>
+    <div id="confirmSub"></div>
+    <div id="confirmMsg"></div>
+    <div id="confirmBody"></div>
+    <div class="cfoot">回应后 Agent 继续执行。此弹窗属外壳层，与 iframe 内的页面互不影响。</div>
+  </div>
+</div>
+
+<div id="wipe" aria-hidden="true"></div>
+<span id="ping" aria-hidden="true"></span>
+
+<div id="aura" aria-hidden="true"></div>
+
+<div id="toast"></div>
+
+<script>
+/* ══════════════════════════════════════════════════════════
+   外壳：全屏 iframe + 角标状态。
+   - Agent 每轮结束（AgentRunningEndEvent）→ 自动拉取 /page/index.html 刷新 iframe
+   - 页面提交（postMessage）→ 转成语言 → POST /api/steering 回传 xun Agent
+   - 角标点击展开活动流 / 版本回溯
+   ══════════════════════════════════════════════════════════ */
+var frame = document.getElementById('frame');
+var AGENT_ID = null;
+var ws = null;
+var versions = [];          // {html,label,time}
+var viewing = 0;
+var lastPageHtml = null;    // 内容去重
+var lastUserLine = '';
+var pendingSend = null;
+var restored = false;
+var browsing = null;      // 正在浏览的子页面（null=版本快照视图）
+var lastMode = 'version';
+
+/* ── 启动 ── */
+connect();
+ensureAgentId();
+checkPage();
+fetchSite();
+
+function ensureAgentId(){
+  fetch('/api/agents').then(function(r){ return r.json(); }).then(function(list){
+    if(list && list.length){
+      AGENT_ID = list[0].identifier;
+      if(pendingSend){ var t = pendingSend; pendingSend = null; submitToAgent(t); }
+    } else {
+      setTimeout(ensureAgentId, 800);
+    }
+  }).catch(function(){ setTimeout(ensureAgentId, 1500); });
+}
+
+/* ── WebSocket（WebDisplay 协议：ServerMessage = DisplayEvent 信封） ── */
+function connect(){
+  var proto = (location.protocol === 'https:') ? 'wss://' : 'ws://';
+  ws = new WebSocket(proto + location.host + '/ws');
+  ws.onopen = function(){
+    setDot('idle'); setBadge('等待你的操作');
+    checkPage();
+    fetchPending();
+    if(!restored){ restored = true; restoreLogs(); }
+  };
+  ws.onmessage = function(e){
+    var ev; try{ ev = JSON.parse(e.data); }catch(_){ return; }
+    handleEvent(ev, false);
+  };
+  ws.onclose = function(){
+    setDot('off'); setBadge('后端断开，重连中…');
+    setTimeout(connect, 2000);
+  };
+}
+
+function handleEvent(ev, replay){
+  if(!ev) return;
+  if(ev.type && !ev.name){          // accepted / pending_prompt / steering_consumed …
+    if(ev.type === 'pending_prompt') showConfirm(ev.data);
+    else if(ev.type === 'prompt_resolved') closeConfirm(ev.prompt_id);
+    return;
+  }
+  if(!ev.name) return;
+  var p = ev.payload || {};
+  switch(ev.name){
+    case 'AgentRunningStartEvent':
+      if(!replay){ setBusy(true, 'Agent 正在工作…'); badgePop(); pingRing(); }
+      break;
+    case 'ModelWorkingEvent':
+      if(!replay) setBusy(true, '模型生成中…');
+      break;
+    case 'AgentRunningEndEvent':
+      if(!replay){
+        setBusy(false, '等待你的操作');
+        checkPage();                 // ← 每轮工作结束自动刷新 iframe
+      }
+      break;
+    case 'ToolCallEvent':
+      logToolCall(p);
+      break;
+    case 'ToolResultEvent':
+      if(p.is_error && !replay) log('system', '工具出错：' + truncate(safeJson(p.result), 120));
+      break;
+    case 'UserMessageEvent':
+      var line = truncate(p.content, 200);
+      if(!replay && line !== lastUserLine) log('user', line);
+      else if(replay) log('user', line);
+      break;
+    case 'InfoEvent':    if(!replay) log('system', p.message); break;
+    case 'WarningEvent': if(!replay) log('system', '⚠ ' + p.message); break;
+    case 'ErrorEvent':
+      if(!replay){
+        setDot('err'); setBadge('出错：' + truncate(p.message, 30));
+        toast('Agent 出错：' + truncate(p.message, 60));
+        log('system', '错误：' + truncate(p.message, 200));
+      }
+      break;
+  }
+}
+
+function logToolCall(p){
+  var a = p.args || {}, hint = '';
+  for(var k in a){
+    if(typeof a[k] === 'string' && /(path|file|dir|url|name|pattern)$/.test(k)){ hint = a[k]; break; }
+  }
+  log('agent', hint ? (p.tool_name + ' → ' + hint) : ('调用工具 ' + p.tool_name));
+}
+
+/* 刷新后从 xun 事件缓冲重建日志 */
+function restoreLogs(){
+  fetch('/api/events').then(function(r){ return r.json(); }).then(function(list){
+    (list || []).forEach(function(ev){ handleEvent(ev, true); });
+  }).catch(function(){});
+}
+
+/* ── 页面拉取：/page/index.html（workspace 静态服务） ── */
+function checkPage(){
+  fetch('/page/index.html?cb=' + Date.now(), {cache: 'no-store'})
+    .then(function(r){ return r.ok ? r.text() : null; })
+    .then(function(text){
+      if(!text || text === lastPageHtml) return;   // 还没写 / 内容没变
+      lastPageHtml = text;
+      var m = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+      pushVersion(ensureBridge(text), m && m[1] ? m[1] : 'index.html');
+    })
+    .catch(function(){});
+}
+
+/* ── 渲染封装：Agent 只写页面主体片段，外壳补文档骨架并注入桥接 ── */
+function shellCtx(){
+  return {
+    version: versions.length ? (viewing + 1) : 0,
+    prevVersion: (versions.length && viewing > 0) ? viewing : null,
+    history: versions.map(function(v, i){ return {v: i + 1, label: v.label}; }),
+    refresh: lastMode === 'browse' ? 'browse' : 'agent-run-end'
+  };
+}
+function bridgeScript(){
+  return '<script>window.__pageContext=' + JSON.stringify(shellCtx()) + ';' +
+    'window.pageSubmit=function(action,data,note){' +
+    'parent.postMessage({source:"agent-page",type:"submit",action:action,' +
+    'data:data||{},note:note||"",fromVersion:(window.__pageContext||{}).version||0},"*");};<\/script>';
+}
+function ensureBridge(text){
+  var bridge = bridgeScript();
+  // srcdoc 注入的文档里，相对路径默认按外壳根路径解析；
+  // 注入 <base href="/page/"> 让页面的相对引用落到工作区下。
+  var hasBase = /<base[\s>]/i.test(text);
+  var hasRef = /<meta[^>]+name=["']referrer["']/i.test(text);
+  var headInject = (hasBase ? '' : '<base href="/page/">') +
+                   (hasRef ? '' : '<meta name="referrer" content="no-referrer">');
+  if(/^\s*<!doctype/i.test(text)){
+    // 完整文档（兼容旧写法）：补 base/referrer + 桥接脚本注入 <body> 开头
+    var full = !headInject ? text : (/<head[^>]*>/i.test(text)
+      ? text.replace(/<head([^>]*)>/i, '<head$1>' + headInject)
+      : headInject + text);
+    if(/<body[^>]*>/i.test(full)) return full.replace(/<body([^>]*)>/i, '<body$1>' + bridge);
+    if(/<\/body>/i.test(full))  return full.replace(/<\/body>/i, bridge + '</body>');
+    return full + bridge;
+  }
+  // 片段：自动补全文档骨架 + base + 最小 reset
+  var m = text.match(/<title[^>]*>([^<]*)<\/title>/i);
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    headInject +
+    '<title>' + (m ? m[1] : '页面') + '</title>' +
+    '<style>*{box-sizing:border-box}body{margin:0}</style></head><body>' +
+    bridge + text + '</body></html>';
+}
+
+function pushVersion(html, label){
+  var atLatest = (versions.length === 0) || (viewing === versions.length - 1);
+  versions.push({html: html, label: label, time: new Date()});
+  if(atLatest) viewing = versions.length - 1;
+  renderFrame();
+  fetchSite();
+  log('agent', '页面更新 → v' + versions.length + '「' + label + '」');
+}
+
+var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* 切页特效：先淡出旧内容，遮以渐变扫屏，再淡入新内容；reduced-motion 直接换 */
+function swapFrame(setContent){
+  if(reduceMotion){ setContent(); return; }
+  frame.classList.add('swap-out');
+  setTimeout(function(){
+    frame.classList.remove('swap-out');
+    frame.classList.add('swap-in');
+    setContent();
+    var w = document.getElementById('wipe');
+    w.classList.remove('run'); void w.offsetWidth; w.classList.add('run');
+    requestAnimationFrame(function(){ requestAnimationFrame(function(){
+      frame.classList.remove('swap-in');
+    }); });
+  }, 170);
+}
+
+function renderFrame(){
+  if(!versions.length) return;
+  browsing = null;
+  lastMode = 'version';
+  swapFrame(function(){ frame.srcdoc = versions[viewing].html; });
+  document.getElementById('hint').classList.add('hide');
+  var isHistory = viewing < versions.length - 1;
+  document.getElementById('histPill').classList.toggle('show', isHistory);
+  if(isHistory){
+    document.getElementById('histText').textContent =
+      '历史版本 v' + (viewing+1) + '「' + versions[viewing].label + '」（只读）';
+  }
+  updateVerUI();
+}
+function updateVerUI(){
+  var t = versions.length ? ('v' + (viewing+1) + ' / ' + versions.length) : '';
+  document.getElementById('badgeVer').textContent = t;
+  document.getElementById('pVer').textContent = versions.length ? (t.replace(' ', '')) : 'v– / –';
+  document.getElementById('btnBack').disabled = (viewing === 0);
+  document.getElementById('btnFwd').disabled = (viewing >= versions.length - 1);
+}
+function navVer(d){
+  var n = viewing + d;
+  if(n >= 0 && n < versions.length){ viewing = n; renderFrame(); }
+}
+function goLatest(){
+  viewing = versions.length - 1;
+  renderFrame();
+  document.querySelector('#histPill button').textContent = '回到最新';
+  fetchSite();
+}
+
+/* ── 运行中确认：xun get_choice/get_confirm 是阻塞的（如删除确认、出错重试），
+      外壳必须弹窗回应，否则整轮挂死。协议：pending_prompt → resolve。 ── */
+var currentConfirm = null;
+
+function fetchPending(){
+  fetch('/api/prompts').then(function(r){ return r.json(); }).then(function(list){
+    (list || []).forEach(showConfirm);
+  }).catch(function(){});
+}
+
+function showConfirm(d){
+  if(!d || !d.id || currentConfirm === d.id) return;
+  currentConfirm = d.id;
+  document.getElementById('confirmTitle').textContent = d.title || d.prompt || 'Agent 需要你的确认';
+  document.getElementById('confirmSub').textContent = d.subtitle || '';
+  document.getElementById('confirmMsg').textContent = d.message || '';
+  var box = document.getElementById('confirmBody');
+  box.innerHTML = '';
+  (d.choices || []).forEach(function(c){
+    var b = document.createElement('button');
+    b.className = 'cbtn' + (d.default === c ? ' primary-c' : '');
+    b.textContent = c;
+    b.onclick = function(){ resolveConfirm(d.id, c); };
+    box.appendChild(b);
+  });
+  if(d.allow_extra){
+    var ta = document.createElement('textarea');
+    ta.rows = 2; ta.placeholder = '自定义回答…';
+    box.appendChild(ta);
+    var xb = document.createElement('button');
+    xb.className = 'cbtn'; xb.textContent = '提交自定义';
+    xb.onclick = function(){ var v = ta.value.trim(); if(v) resolveConfirm(d.id, v); };
+    box.appendChild(xb);
+  }
+  document.getElementById('confirmModal').classList.add('show');
+  log('system', 'Agent 请求确认：' + (d.prompt || '') + (d.message ? '（' + truncate(d.message, 80) + '）' : ''));
+}
+
+function resolveConfirm(id, value){
+  fetch('/api/prompts/' + id + '/resolve', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({type: 'choice', prompt_id: id, value: value})
+  }).then(function(r){
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    log('user', '确认：' + value);
+    closeConfirm(id);
+  }).catch(function(){
+    toast('确认提交失败，请重试');
+  });
+}
+
+function closeConfirm(id){
+  if(id && currentConfirm !== id) return;
+  currentConfirm = null;
+  document.getElementById('confirmModal').classList.remove('show');
+}
+
+/* ── 站点页面导航（多文件网页：外壳直接展示/切换子页面） ── */
+function fetchSite(){
+  fetch('/api/site').then(function(r){ return r.json(); }).then(function(d){
+    var pages = d.pages || [];
+    var row = document.getElementById('siteRow');
+    if(pages.length <= 1){ row.style.display = 'none'; return; }
+    row.style.display = '';
+    var box = document.getElementById('siteChips');
+    box.innerHTML = '';
+    pages.forEach(function(name){
+      var b = document.createElement('button');
+      b.className = 'mini';
+      b.textContent = name.replace(/\.html$/, '');
+      if(name === browsing) b.style.borderColor = '#5b8cff', b.style.color = '#fff';
+      b.onclick = function(){ openPage(name); };
+      box.appendChild(b);
+    });
+  }).catch(function(){});
+}
+
+function openPage(name){
+  browsing = name;
+  lastMode = 'browse';
+  swapFrame(function(){ frame.src = '/page/' + name + '?cb=' + Date.now(); });
+  document.getElementById('histPill').classList.add('show');
+  document.getElementById('histText').textContent = '正在浏览站点页面 ' + name;
+  document.querySelector('#histPill button').textContent = '回到页面版本';
+  fetchSite();
+}
+
+/* ── 接收页面提交 → 转成语言 → 回传 Agent（steering 通道） ── */
+window.addEventListener('message', function(e){
+  var d = e.data;
+  if(!d || d.source !== 'agent-page' || d.type !== 'submit') return;
+  if(versions.length && viewing < versions.length - 1){
+    toast('正在查看历史版本，请先回到最新');
+    return;
+  }
+  var lang = submissionToLanguage(d);
+  lastUserLine = truncate(lang, 200);
+  log('user', lang);
+  submitToAgent(lang);
+});
+
+function submissionToLanguage(d){
+  var data = d.data || {}, parts = [];
+  for(var k in data){
+    var v = data[k];
+    if(v === '' || v == null) continue;
+    parts.push(k + '=' + (typeof v === 'string' ? v : JSON.stringify(v)));
+  }
+  var names = {
+    start_task: '提交了任务描述',
+    submit_requirements: '提交了需求',
+    confirm_plan: '确认了方案',
+    regenerate: '要求重新生成',
+    restart: '要求重新开始'
+  };
+  var head = names[d.action] || ('执行了操作 ' + (d.action || 'submit'));
+  var s = '[页面提交 · 来自 v' + (d.fromVersion || '?') + '] ' + head;
+  if(parts.length) s += '；' + parts.join('；');
+  if(d.note) s += '；用户备注：' + d.note;
+  return s;
+}
+
+function submitToAgent(text){
+  ackSubmit();
+  if(!AGENT_ID){ pendingSend = text; toast('尚未连上 Agent，已暂存'); return; }
+  fetch('/api/steering/' + AGENT_ID, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({content: text, images: []})
+  }).then(function(r){
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+  }).catch(function(){
+    /* 回退：走 WS 普通消息 */
+    if(ws && ws.readyState === 1){
+      ws.send(JSON.stringify({type: 'message', agent_id: AGENT_ID, content: text, images: []}));
+    } else {
+      toast('未连接后端，内容未发送');
+    }
+  });
+}
+
+function restart(){
+  submitToAgent('（系统通知）用户点击了"重新开始"。请按 AGENTS.md 重新渲染全新的第一页（v1）并写入 index.html，重新收集需求。');
+}
+
+/* ── 角标 / 面板 / 日志 / Toast ── */
+function togglePanel(){
+  document.getElementById('panel').classList.toggle('open');
+}
+function setDot(mode){
+  document.getElementById('dot').className = 'dot' + (mode === 'idle' ? '' : ' ' + mode);
+}
+function setBusy(b, text){
+  document.getElementById('aura').classList.toggle('on', !!b);
+  setDot(b ? 'busy' : 'idle');
+  setBadge(text);
+  document.getElementById('hintSpin').style.display = (b && !versions.length) ? '' : 'none';
+  document.getElementById('hintText').textContent = b && !versions.length ? 'Agent 正在写第一页…' : '等待 Agent 写第一页…';
+}
+function setBadge(text){
+  document.getElementById('pStatus').textContent = text;
+  document.getElementById('badge').title = text + ' · 点击展开';
+}
+function badgePop(){
+  var b = document.getElementById('badge');
+  b.classList.remove('pop'); void b.offsetWidth; b.classList.add('pop');
+}
+function pingRing(){
+  var r = document.getElementById('badge').getBoundingClientRect();
+  var pg = document.getElementById('ping');
+  pg.style.left = (r.left + r.width / 2) + 'px';
+  pg.style.top = (r.top + r.height / 2) + 'px';
+  pg.classList.remove('run'); void pg.offsetWidth; pg.classList.add('run');
+}
+function ackSubmit(){
+  badgePop(); pingRing();
+  setBadge('已提交 · 等待 Agent 回应');
+}
+function truncate(s, n){
+  s = String(s == null ? '' : s).replace(/\s+/g, ' ');
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+function safeJson(x){ try{ return JSON.stringify(x); }catch(_){ return String(x); } }
+function log(kind, msg){
+  var list = document.getElementById('logList');
+  var names = {user: '用户提交', agent: 'Agent', system: '系统'};
+  var now = new Date();
+  var ts = [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map(function(n){ return String(n).padStart(2, '0'); }).join(':');
+  var div = document.createElement('div');
+  div.className = 'entry';
+  div.innerHTML = '<div class="meta"><span class="tag ' + kind + '">' + names[kind] + '</span>' +
+                  '<span class="time">' + ts + '</span></div><div class="msg"></div>';
+  div.querySelector('.msg').textContent = msg;
+  list.appendChild(div);
+  while(list.childNodes.length > 300) list.removeChild(list.firstChild);
+  list.scrollTop = list.scrollHeight;
+}
+var toastTimer = null;
+function toast(msg){
+  var t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ t.classList.remove('show'); }, 2400);
+}
+</script>
+</body>
+</html>

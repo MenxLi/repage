@@ -1,0 +1,52 @@
+<style>
+  :root{--ink:#20242c;--muted:#9aa1ac;--accent:#b0492f;--line:#e5e0d8}
+  body{background:#faf9f7;min-height:100vh;background-repeat:no-repeat;
+       background-image:radial-gradient(900px 400px at 90% -10%, rgba(176,73,47,.05), transparent 60%)}
+  .bar{max-width:620px;margin:26vh auto 0;display:flex;align-items:flex-end;gap:10px;
+       background:#fff;border:1px solid var(--line);border-radius:14px;
+       padding:14px 14px 14px 18px;
+       box-shadow:0 1px 2px rgba(32,36,44,.04), 0 10px 30px rgba(32,36,44,.06);
+       transition:border-color .18s, box-shadow .18s}
+  .bar:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(176,73,47,.10)}
+  textarea{flex:1;border:0;background:transparent;font:inherit;font-size:15.5px;line-height:1.7;
+           color:var(--ink);resize:none;max-height:40vh;caret-color:var(--accent)}
+  textarea:focus{outline:none}
+  textarea::placeholder{color:var(--muted)}
+  .go{flex:none;width:34px;height:34px;border:0;border-radius:10px;background:var(--ink);color:#fff;
+      cursor:pointer;display:flex;align-items:center;justify-content:center;
+      transition:background .18s, transform .15s}
+  .go:hover{background:var(--accent)}
+  .go:active{transform:scale(.95)}
+  .go:disabled{opacity:.5;cursor:default}
+  .go svg{display:block}
+  @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .bar{animation:rise .5s cubic-bezier(.22,1,.36,1) both}
+  @media (prefers-reduced-motion: reduce){.bar{animation:none}}
+</style>
+
+<div class="bar">
+  <textarea id="note" rows="1" placeholder="写下你要推进的事……"></textarea>
+  <button class="go" id="submitBtn" type="button" aria-label="提交">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M2 8h11M9 3.5 13.5 8 9 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+</div>
+
+<script>
+  var ta = document.getElementById("note"), btn = document.getElementById("submitBtn");
+  var send = window.pageSubmit || function(a, d){
+    parent.postMessage({source:"agent-page", type:"submit", action:a, data:d||{}}, "*");
+  };
+  function grow(){ ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+  ta.addEventListener("input", grow);
+  function submit(){
+    var note = ta.value.trim();
+    if(!note){ ta.focus(); return; }
+    btn.disabled = true;
+    send("start_task", {note: note});
+  }
+  btn.addEventListener("click", submit);
+  ta.addEventListener("keydown", function(e){
+    if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); submit(); }
+  });
+  grow();
+</script>
